@@ -8,8 +8,10 @@ localhost で待ち受け中のポートを、macOS のメニューバーに一�
 🌐 3
 ──────────────────────────────────────────
 :3000   api · my-app (docker)     ▸ │ kill
-:4321   node · my-portfolio       ▸
+:4321   node · my-portfolio       ▸ │ kill all in my-app (2)
 :5173   node · my-app             ▸
+──────────────────────────────────────────
+Kill all (3)
 ──────────────────────────────────────────
 Other (12)                        ▸
 ──────────────────────────────────────────
@@ -17,7 +19,7 @@ Refresh
 ```
 
 - 各ポートの持ち主を出します: プロセス名、プロジェクトのフォルダ名（git リポジトリならトップレベルの名前）、docker のコンテナ名。
-- docker compose で立てたコンテナは、compose を実行したフォルダからプロジェクト名を出します（`api · my-app (docker)`）。そのラベルがないコンテナは、`$HOME` の下にあるバインドマウントのフォルダから出します（git worktree で立てたコンテナなら、worktree の名前になります）。
+- docker compose（か supabase CLI）で立てたコンテナは、実行したフォルダからプロジェクト名を出します（`api · my-app (docker)`）。そのラベルがないコンテナは、`$HOME` の下にあるバインドマウントのフォルダから出します（git worktree で立てたコンテナなら、worktree の名前になります）。
 - 開発用のポートを上に並べ、ほかは `Other` のサブメニューに折りたたみます。
 - メニューバーの数字は、開発用のポートの数です。
 
@@ -49,8 +51,11 @@ cd swiftbar-ports
 |---|---|
 | 開発用の行をクリック | `http://localhost:<ポート>` をデフォルトのブラウザで開く |
 | サブメニューの `kill` | そのポートを止める。普通のプロセスは `kill <PID>`（SIGTERM）、docker のコンテナは `docker stop <コンテナ名>`。止めたら一覧を更新する |
+| サブメニューの `kill all in <プロジェクト>` | 同じプロジェクトのポートをまとめて止める。同じプロジェクトの行が 2 つ以上あるときだけ出る |
+| `Kill all` | 開発用のポートをすべて止める |
 | 行にホバー | 詳細（PID・コマンド・作業ディレクトリ、docker ならコンテナ名と compose のフォルダ）を出す |
 
+- `kill all in …` と `Kill all` は、止めるポートの一覧を確認ダイアログに出し、`Kill` を押したときだけ止めます。
 - `Other` の行は、クリックでブラウザで開くだけです。macOS のシステムプロセスなどを誤って止めないよう、`kill` は付けていません。
 - メニューを開くたびに最新の状態に更新されます。
 - 開くブラウザは macOS のデフォルトのブラウザです。決まったブラウザで開きたいときは、`ports.sh` の先頭の `BROWSER` にアプリ名を書きます（例: `BROWSER="Google Chrome"`）。
@@ -68,7 +73,7 @@ Discord や Spotify などの GUI アプリは cwd が `/` なので、自然に
 
 ```sh
 # コマンド名（lsof の COMMAND）。空白区切りで、* などのワイルドカードが使える。
-EXCLUDE_COMMANDS="ControlCenter rapportd steam_osx Spotify Discord* LINE OrbStack* com.docker.*"
+EXCLUDE_COMMANDS="ControlCenter rapportd steam_osx Spotify Discord* LINE OrbStack* com.docker.* claude"
 # ポート番号。空白区切り。
 EXCLUDE_PORTS=""
 # 作業ディレクトリがこの下にあるプロセス。空白区切り。
@@ -76,6 +81,7 @@ EXCLUDE_DIRS="$HOME/Library"
 ```
 
 - `EXCLUDE_COMMANDS` に当てはまるプロセスは、cwd が `$HOME` の下でも `Other` に入ります。docker のコンテナのポートには効きません（OrbStack などが持っていても、コンテナとして扱います）。
+- 初期値の `claude` は Claude Code です。プロジェクトのフォルダで動き、内部でポートを開くので、外さないと開発用に入って `Kill all` で止まってしまいます。
 - `EXCLUDE_PORTS` に当てはまるポートは、docker のコンテナでも `Other` に入ります。
 - `EXCLUDE_DIRS` は、`~/Library` の下で動くアプリ（Steam など）を外すためのものです。
 

@@ -11,7 +11,7 @@
 # 「開発用」から外すもの。外れたものは Other に入る。
 # コマンド名（lsof の COMMAND）。空白区切りで、* などのワイルドカードが使える。
 # docker のコンテナのポートは、持ち主のコマンド名（OrbStack Helper など）にかかわらず開発用にする。
-EXCLUDE_COMMANDS="ControlCenter rapportd steam_osx Spotify Discord* LINE OrbStack* com.docker.*"
+EXCLUDE_COMMANDS="ControlCenter rapportd steam_osx Spotify Discord* LINE OrbStack* com.docker.* claude"
 # ポート番号。空白区切り。
 EXCLUDE_PORTS=""
 # 作業ディレクトリがこの下にあるプロセス。空白区切り（パスに空白は使えない）。
@@ -25,6 +25,42 @@ set -f
 
 # SwiftBar から起動すると PATH が狭いので、docker・git などが見つかるように足す
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.orbstack/bin:$PATH"
+
+# 一括 kill: ports.sh --kill <見出し> <ポート>:<pid|docker>:<PID かコンテナ名>:<表示名>...
+# メニューの「Kill …」から呼ばれる。確認ダイアログで OK されたら、まとめて止める。
+if [ "${1:-}" = "--kill" ]; then
+  heading="$2"
+  shift 2
+  pids=""
+  names=""
+  list=""
+  for spec in "$@"; do
+    port="${spec%%:*}"; rest="${spec#*:}"
+    kind="${rest%%:*}"; rest="${rest#*:}"
+    id="${rest%%:*}"; name="${rest#*:}"
+    list+=":$port  $name"$'\n'
+    if [ "$kind" = docker ]; then
+      case " $names " in *" $id "*) ;; *) names+=" $id" ;; esac
+    else
+      case " $pids " in *" $id "*) ;; *) pids+=" $id" ;; esac
+    fi
+  done
+  message="Kill $# ports ($heading)?"$'\n\n'"$list"
+  osascript -e 'on run argv' \
+    -e 'display dialog (item 1 of argv) with title "Kill ports" buttons {"Cancel", "Kill"} default button "Kill" cancel button "Cancel" with icon caution' \
+    -e 'end run' "$message" >/dev/null 2>&1 || exit 0
+  # shellcheck disable=SC2086
+  [ -n "$names" ] && docker stop $names >/dev/null
+  # shellcheck disable=SC2086
+  [ -n "$pids" ] && kill $pids
+  exit 0
+fi
+
+# 一括 kill のとき SwiftBar から呼び直すための、このスクリプトのパス
+case "$0" in
+  /*) SELF="$0" ;;
+  *) SELF="$PWD/${0#./}" ;;
+esac
 
 # メニューの文字に | や改行が入ると SwiftBar の書式が崩れるので置き換える（tooltip 用に " も ' にする）
 # 速さのため、外部コマンドを使わずに bash の中で置き換え、結果は変数 cleaned に入れる
@@ -46,14 +82,14 @@ listeners="$(
 )"
 
 # 2. docker のコンテナ（"ホスト側のポート<TAB>コンテナ名<TAB>フォルダ<TAB>compose のプロジェクト名"）。
-#    docker が応答するときだけ。フォルダは compose を実行したフォルダ。そのラベルがないコンテナ
-#    （worktree で立てたものなど）は、$HOME の下にある最初のバインドマウントのフォルダを使う。
+#    docker が応答するときだけ。フォルダは compose（か supabase CLI）を実行したフォルダ。そのラベルがない
+#    コンテナ（worktree で立てたものなど）は、$HOME の下にある最初のバインドマウントのフォルダを使う。
 DOCKER="$(command -v docker)"
 containers=""
 if [ -n "$DOCKER" ]; then
-  ps_out="$("$DOCKER" ps --format '{{.Names}}	{{.Ports}}	{{.Label "com.docker.compose.project.working_dir"}}	{{.Label "com.docker.compose.project"}}' 2>/dev/null)"
+  ps_out="$("$DOCKER" ps --format '{{.Names}}	{{.Ports}}	{{.Label "com.docker.compose.project.working_dir"}}	{{.Label "com.docker.compose.project"}}	{{.Label "com.supabase.cli.workdir"}}' 2>/dev/null)"
   # フォルダのラベルがないコンテナだけ、docker inspect でバインドマウントを調べる（"コンテナ名<TAB>マウント元..."）
-  missing="$(printf '%s\n' "$ps_out" | awk -F'\t' '$1 != "" && $3 == "" { print $1 }')"
+  missing="$(printf '%s\n' "$ps_out" | awk -F'\t' '$1 != "" && $3 == "" && $5 == "" { print $1 }')"
   mounts=""
   if [ -n "$missing" ]; then
     # shellcheck disable=SC2086
@@ -71,7 +107,7 @@ if [ -n "$DOCKER" ]; then
         next
       }
       $1 == "P" && $2 != "" {
-        dir = ($4 != "") ? $4 : mdir[$2]
+        dir = ($4 != "") ? $4 : ($6 != "") ? $6 : mdir[$2]
         n = split($3, maps, ", ")
         for (i = 1; i <= n; i++) {
           if (maps[i] !~ /->/) continue
@@ -145,7 +181,6 @@ rows="$(
 )"
 
 # 5. メニューの行を組み立てる
-dev_lines=""
 other_lines=""
 dev_count=0
 other_count=0
@@ -165,6 +200,7 @@ while IFS="$US" read -r port pid cmd cwd container compose_dir compose_project; 
     owner="$container${project:+ · $project} (docker)"
     tooltip="docker: $container / ${compose_dir:-?} / PID $pid ($cmd)"
     stop_action="bash=$DOCKER param1=stop param2=$container terminal=false refresh=true"
+    kill_spec="$port:docker:$container:$container"
     is_dev=1
   else
     is_dev=0
@@ -179,6 +215,7 @@ while IFS="$US" read -r port pid cmd cwd container compose_dir compose_project; 
     owner="$cmd${project:+ · $project}"
     tooltip="PID $pid / $cmd / ${cwd:-?}"
     stop_action="bash=/bin/kill param1=$pid terminal=false refresh=true"
+    kill_spec="$port:pid:$pid:$cmd"
   fi
   matches_any "$port" "$EXCLUDE_PORTS" && is_dev=0
 
@@ -187,25 +224,69 @@ while IFS="$US" read -r port pid cmd cwd container compose_dir compose_project; 
   clean "$tooltip"
   tooltip="tooltip=\"$cleaned\""
   if [ "$is_dev" = 1 ]; then
+    # 開発用の行は、プロジェクトごとの一括 kill を作るため、いったん配列にためて後で出す
+    clean "$kill_spec"
+    dev_label[dev_count]="$label | $open_action $tooltip font=Menlo"
+    dev_stop[dev_count]="$stop_action"
+    dev_spec[dev_count]="$cleaned"
+    clean "$project"
+    dev_project[dev_count]="$cleaned"
     dev_count=$((dev_count + 1))
-    # 開発用の行は、クリックでブラウザで開き、サブメニューの kill で止める。
-    # 親の行に動作がないと、SwiftBar が一覧を作り直したときにグレーの押せない行になり、
-    # サブメニューも開けなくなるので、親の行には必ず動作（ここでは開く）を付ける。
-    dev_lines+="$label | $open_action $tooltip font=Menlo"$'\n'
-    dev_lines+="--kill | $stop_action"$'\n'
   else
     other_count=$((other_count + 1))
     other_lines+="--$label | $open_action $tooltip font=Menlo"$'\n'
   fi
 done <<< "$rows"
 
-# 6. メニューを出す
+# kill_params <見出し> <添字...>: 一括 kill の SwiftBar の動作を組み立てて変数 kill_params に入れる
+kill_params() {
+  local n=3 i
+  kill_params="bash=\"$SELF\" param1=--kill param2=\"$1\""
+  shift
+  for i in "$@"; do
+    kill_params+=" param$n=\"${dev_spec[i]}\""
+    n=$((n + 1))
+  done
+  kill_params+=" terminal=false refresh=true"
+}
+
+# 6. 開発用の行を組み立てる。クリックでブラウザで開き、サブメニューで止める。
+#    親の行に動作がないと、SwiftBar が一覧を作り直したときにグレーの押せない行になり、
+#    サブメニューも開けなくなるので、親の行には必ず動作（ここでは開く）を付ける。
+#    同じプロジェクトの行が 2 つ以上あれば、サブメニューに「kill all in <プロジェクト>」を足す。
+dev_lines=""
+i=0
+while [ "$i" -lt "$dev_count" ]; do
+  dev_lines+="${dev_label[i]}"$'\n'
+  dev_lines+="--kill | ${dev_stop[i]}"$'\n'
+  if [ -n "${dev_project[i]}" ]; then
+    same=""
+    j=0
+    while [ "$j" -lt "$dev_count" ]; do
+      [ "${dev_project[j]}" = "${dev_project[i]}" ] && same+=" $j"
+      j=$((j + 1))
+    done
+    # shellcheck disable=SC2086
+    set -- $same
+    if [ "$#" -ge 2 ]; then
+      kill_params "${dev_project[i]}" "$@"
+      dev_lines+="--kill all in ${dev_project[i]} ($#) | $kill_params"$'\n'
+    fi
+  fi
+  i=$((i + 1))
+done
+
+# 7. メニューを出す
 echo "$dev_count | sfimage=network"
 echo "---"
 if [ "$dev_count" = 0 ]; then
   echo "No dev ports"
 else
   printf '%s' "$dev_lines"
+  echo "---"
+  # shellcheck disable=SC2046
+  kill_params "all dev ports" $(seq 0 $((dev_count - 1)))
+  echo "Kill all ($dev_count) | $kill_params"
 fi
 echo "---"
 echo "Other ($other_count)"
