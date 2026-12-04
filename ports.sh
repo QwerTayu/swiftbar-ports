@@ -18,6 +18,9 @@ EXCLUDE_PORTS=""
 EXCLUDE_DIRS="$HOME/Library"
 # クリックで開くブラウザ（open -a に渡すアプリ名。例: "Google Chrome"）。空ならデフォルトのブラウザで開く。
 BROWSER=""
+# 常時動かしていて、自分で開くもの（ピン留め）の一覧。1 行に「ポート 名前」を書く（名前は省ける。# の行は無視）。
+# 人によって違うので、リポジトリの外に置く。SwiftBar のプラグインフォルダに置くとプラグインとして実行されるので避ける。
+PINNED_FILE="$HOME/.config/swiftbar-ports/pinned"
 # ----------------------------------------------------------------------
 
 # 除外リストの * をファイル名に展開させない
@@ -180,7 +183,19 @@ rows="$(
     $1 == "L" && $2 != "" { print $2, $3, $4, cwd[$3], name[$2], dir[$2], proj[$2] }'
 )"
 
+# ピン留めの一覧を読む（pinned は "<改行>ポート<TAB>名前<改行>..."）
+pinned=$'\n'
+if [ -r "$PINNED_FILE" ]; then
+  while read -r port name || [ -n "$port" ]; do
+    case "$port" in
+      '' | *[!0-9]*) continue ;;
+    esac
+    pinned+="$port"$'\t'"$name"$'\n'
+  done < "$PINNED_FILE"
+fi
+
 # 5. メニューの行を組み立てる
+pinned_lines=""
 other_lines=""
 dev_count=0
 other_count=0
@@ -219,11 +234,22 @@ while IFS="$US" read -r port pid cmd cwd container compose_dir compose_project; 
   fi
   matches_any "$port" "$EXCLUDE_PORTS" && is_dev=0
 
+  # ピン留めしたポートは、開発用の判定より優先する。kill は付けず、Kill all にも数えない。
+  is_pinned=0
+  if [[ "$pinned" == *$'\n'"$port"$'\t'* ]]; then
+    is_pinned=1
+    name="${pinned#*$'\n'"$port"$'\t'}"
+    name="${name%%$'\n'*}"
+    owner="${name:-$owner}"
+  fi
+
   clean "$owner"
   printf -v label ':%-5s  %s' "$port" "$cleaned"
   clean "$tooltip"
   tooltip="tooltip=\"$cleaned\""
-  if [ "$is_dev" = 1 ]; then
+  if [ "$is_pinned" = 1 ]; then
+    pinned_lines+="$label | $open_action $tooltip font=Menlo"$'\n'
+  elif [ "$is_dev" = 1 ]; then
     # 開発用の行は、プロジェクトごとの一括 kill を作るため、いったん配列にためて後で出す
     clean "$kill_spec"
     dev_label[dev_count]="$label | $open_action $tooltip font=Menlo"
@@ -287,6 +313,10 @@ else
   # shellcheck disable=SC2046
   kill_params "all dev ports" $(seq 0 $((dev_count - 1)))
   echo "Kill all ($dev_count) | $kill_params"
+fi
+if [ -n "$pinned_lines" ]; then
+  echo "---"
+  printf '%s' "$pinned_lines"
 fi
 echo "---"
 # 開発用の行と同じ理由で、この親の行にも動作を付ける（開くものがないので更新にする）
