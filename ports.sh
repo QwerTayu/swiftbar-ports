@@ -289,7 +289,8 @@ else
   echo "Kill all ($dev_count) | $kill_params"
 fi
 echo "---"
-echo "Other ($other_count)"
+# 開発用の行と同じ理由で、この親の行にも動作を付ける（開くものがないので更新にする）
+echo "Other ($other_count) | refresh=true"
 printf '%s' "$other_lines"
 echo "---"
 echo "Refresh | refresh=true"
