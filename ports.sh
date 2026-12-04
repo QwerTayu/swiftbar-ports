@@ -135,21 +135,32 @@ if [ -n "$pids" ]; then
 fi
 
 # フォルダのプロジェクト名を変数 project に入れる。git リポジトリならトップレベルのフォルダ名、
-# そうでなければそのフォルダ名。同じフォルダは 1 回だけ git に聞く（compose のコンテナはフォルダが重なりやすい）。
+# そうでなければそのフォルダ名。git worktree の中なら、変数 worktree を 1 にする（元のチェックアウトなら 0）。
+# 同じフォルダは 1 回だけ git に聞く（compose のコンテナはフォルダが重なりやすい）。
 project_cache=$'\n'
 project_of() {
-  local dir="$1" top
+  local dir="$1" out top gitdir
   case "$project_cache" in
     *$'\n'"$dir"$'\t'*)
       project="${project_cache#*$'\n'"$dir"$'\t'}"
       project="${project%%$'\n'*}"
+      worktree="${project%%$'\t'*}"
+      project="${project#*$'\t'}"
       return
       ;;
   esac
-  top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)"
+  out="$(git -C "$dir" rev-parse --show-toplevel --absolute-git-dir 2>/dev/null)"
+  top="${out%%$'\n'*}"
+  gitdir="${out#*$'\n'}"
   top="${top:-$dir}"
   project="${top##*/}"
-  project_cache+="$dir"$'\t'"$project"$'\n'
+  # worktree の git ディレクトリは、元のリポジトリの .git/worktrees/<名前> にある
+  worktree=0
+  case "$gitdir" in
+    */worktrees/.git) ;;
+    */worktrees/"${gitdir##*/}") worktree=1 ;;
+  esac
+  project_cache+="$dir"$'\t'"$worktree"$'\t'"$project"$'\n'
 }
 
 matches_any() {
@@ -209,6 +220,7 @@ while IFS="$US" read -r port pid cmd cwd container compose_dir compose_project; 
     open_action="bash=/usr/bin/open param1=$url terminal=false"
   fi
 
+  worktree=0
   if [ -n "$container" ]; then
     project="$compose_project"
     [ -d "$compose_dir" ] && project_of "$compose_dir"
@@ -257,6 +269,7 @@ while IFS="$US" read -r port pid cmd cwd container compose_dir compose_project; 
     dev_spec[dev_count]="$cleaned"
     clean "$project"
     dev_project[dev_count]="$cleaned"
+    dev_worktree[dev_count]="$worktree"
     dev_count=$((dev_count + 1))
   else
     other_count=$((other_count + 1))
@@ -280,43 +293,60 @@ kill_params() {
 #    親の行に動作がないと、SwiftBar が一覧を作り直したときにグレーの押せない行になり、
 #    サブメニューも開けなくなるので、親の行には必ず動作（ここでは開く）を付ける。
 #    同じプロジェクトの行が 2 つ以上あれば、サブメニューに「kill all in <プロジェクト>」を足す。
+#    worktree で動いているものは別の欄に分け、Kill all とメニューバーの数字に入れない
+#    （サブエージェントが worktree で動かしているものを、まとめて止めてしまわないため）。
 dev_lines=""
+worktree_lines=""
+main_indexes=""
+main_count=0
 i=0
 while [ "$i" -lt "$dev_count" ]; do
-  dev_lines+="${dev_label[i]}"$'\n'
-  dev_lines+="--kill | ${dev_stop[i]}"$'\n'
+  lines="${dev_label[i]}"$'\n'
+  lines+="--kill | ${dev_stop[i]}"$'\n'
   if [ -n "${dev_project[i]}" ]; then
     same=""
     j=0
     while [ "$j" -lt "$dev_count" ]; do
-      [ "${dev_project[j]}" = "${dev_project[i]}" ] && same+=" $j"
+      [ "${dev_project[j]}" = "${dev_project[i]}" ] &&
+        [ "${dev_worktree[j]}" = "${dev_worktree[i]}" ] && same+=" $j"
       j=$((j + 1))
     done
     # shellcheck disable=SC2086
     set -- $same
     if [ "$#" -ge 2 ]; then
       kill_params "${dev_project[i]}" "$@"
-      dev_lines+="--kill all in ${dev_project[i]} ($#) | $kill_params"$'\n'
+      lines+="--kill all in ${dev_project[i]} ($#) | $kill_params"$'\n'
     fi
+  fi
+  if [ "${dev_worktree[i]}" = 1 ]; then
+    worktree_lines+="$lines"
+  else
+    dev_lines+="$lines"
+    main_indexes+=" $i"
+    main_count=$((main_count + 1))
   fi
   i=$((i + 1))
 done
 
 # 7. メニューを出す
-echo "$dev_count | sfimage=network"
+echo "$main_count | sfimage=network"
 echo "---"
-if [ "$dev_count" = 0 ]; then
+if [ "$main_count" = 0 ]; then
   echo "No dev ports"
 else
   printf '%s' "$dev_lines"
   echo "---"
-  # shellcheck disable=SC2046
-  kill_params "all dev ports" $(seq 0 $((dev_count - 1)))
-  echo "Kill all ($dev_count) | $kill_params"
+  # shellcheck disable=SC2086
+  kill_params "all dev ports" $main_indexes
+  echo "Kill all ($main_count) | $kill_params"
 fi
 if [ -n "$pinned_lines" ]; then
   echo "---"
   printf '%s' "$pinned_lines"
+fi
+if [ -n "$worktree_lines" ]; then
+  echo "---"
+  printf '%s' "$worktree_lines"
 fi
 echo "---"
 # 開発用の行と同じ理由で、この親の行にも動作を付ける（開くものがないので更新にする）
